@@ -281,6 +281,29 @@ describe("checkText", () => {
     assert.throws(() => checkText("text", { enable: ["does-not-exist"] }), /Unknown pattern ID/);
   });
 
+  it("detects custom patterns like predate while respecting word boundaries, masking, and toggles", () => {
+    const md = [
+      "This bug predates the refactor.",
+      "Those files predate v2, predated the move, and are predating the release.",
+      "Ignore `predates` in code, [links](https://example.com/predates), and unrelated update/validate/candidate words.",
+      "> Quoted text predates this change.",
+    ].join("\n");
+
+    const hits = checkText(md);
+    assert.deepEqual(
+      hits.map((h) => ({ id: h.id, group: h.group, line: h.line, snippet: h.snippet })),
+      [
+        { id: "predate", group: "cliche", line: 1, snippet: "predates" },
+        { id: "predate", group: "cliche", line: 2, snippet: "predate" },
+        { id: "predate", group: "cliche", line: 2, snippet: "predated" },
+        { id: "predate", group: "cliche", line: 2, snippet: "predating" },
+      ]
+    );
+    assert.equal(checkText("This bug predates the refactor.", { style: false }).length, 1);
+    assert.deepEqual(checkText("This bug predates the refactor.", { cliches: false }), []);
+    assert.deepEqual(checkText("This bug predates the refactor.", { disable: ["predate"] }), []);
+  });
+
   it("returns clean output for straightforward prose and a PR body with diagrams", () => {
     const prBody = [
       "## Summary",
@@ -374,8 +397,9 @@ describe("CLI", () => {
     const listOut = execFileSync(process.execPath, [CLI, "--list-patterns"], { encoding: "utf8" });
     assert.match(listOut, /cliche\s+on\s+not-just/);
     assert.match(listOut, /cliche\s+off\s+colon-triple/);
+    assert.match(listOut, /cliche\s+on\s+predate/);
     assert.match(listOut, /style\s+on\s+em-dash/);
-    assert.equal(listOut.trim().split("\n").length, 42);
+    assert.equal(listOut.trim().split("\n").length, 43);
   });
 
   it("exits 2 on unknown option, unknown pattern ID, missing flag value, or missing file", () => {

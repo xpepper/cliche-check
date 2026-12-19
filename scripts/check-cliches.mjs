@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { patterns as clichePatterns, collectMatches } from "./vendor-patterns.mjs";
+import { customPatterns } from "./custom-patterns.mjs";
 
 const PROSE_CALLOUTS = new Set([
   "note",
@@ -108,8 +109,24 @@ export const stylePatterns = [
   },
 ];
 
+const customClichePatterns = customPatterns.filter((p) => p.group !== "style");
+const customStylePatterns = customPatterns.filter((p) => p.group === "style");
+const allStylePatterns = [...stylePatterns, ...customStylePatterns];
+
 const clichePatternById = new Map(clichePatterns.map((p) => [p.id, p]));
 const stylePatternById = new Map(stylePatterns.map((p) => [p.id, p]));
+const customClichePatternById = new Map();
+
+for (const p of customPatterns) {
+  if (clichePatternById.has(p.id) || stylePatternById.has(p.id) || customClichePatternById.has(p.id)) {
+    throw new Error(`Duplicate custom pattern ID: ${p.id}`);
+  }
+  if (p.group === "style") {
+    stylePatternById.set(p.id, p);
+  } else {
+    customClichePatternById.set(p.id, p);
+  }
+}
 
 function stripInlineCode(text) {
   // Replace single- or multi-backtick code spans within a paragraph (never across blank lines),
@@ -372,11 +389,18 @@ function resolveEnabledPatterns({ cliches = true, style = true, enable = [], dis
   const enabledCliches = new Set(
     cliches ? clichePatterns.map((p) => p.id).filter((id) => !DEFAULT_OFF_PATTERNS.has(id)) : []
   );
-  const enabledStyle = new Set(style ? stylePatterns.map((p) => p.id) : []);
+  const enabledCustomCliches = new Set(
+    cliches ? customClichePatterns.map((p) => p.id).filter((id) => !DEFAULT_OFF_PATTERNS.has(id)) : []
+  );
+  const enabledStyle = new Set(
+    style ? allStylePatterns.map((p) => p.id).filter((id) => !DEFAULT_OFF_PATTERNS.has(id)) : []
+  );
 
   for (const id of enable) {
     if (clichePatternById.has(id)) {
       enabledCliches.add(id);
+    } else if (customClichePatternById.has(id)) {
+      enabledCustomCliches.add(id);
     } else if (stylePatternById.has(id)) {
       enabledStyle.add(id);
     } else {
@@ -387,6 +411,8 @@ function resolveEnabledPatterns({ cliches = true, style = true, enable = [], dis
   for (const id of disable) {
     if (clichePatternById.has(id)) {
       enabledCliches.delete(id);
+    } else if (customClichePatternById.has(id)) {
+      enabledCustomCliches.delete(id);
     } else if (stylePatternById.has(id)) {
       enabledStyle.delete(id);
     } else {
@@ -394,7 +420,7 @@ function resolveEnabledPatterns({ cliches = true, style = true, enable = [], dis
     }
   }
 
-  return { enabledCliches, enabledStyle };
+  return { enabledCliches, enabledCustomCliches, enabledStyle };
 }
 
 function isTableRowLine(line) {
@@ -419,7 +445,7 @@ function isCrossRowTableMatch(rawLines, plainProse, match) {
 }
 
 export function checkText(text, options = {}) {
-  const { enabledCliches, enabledStyle } = resolveEnabledPatterns(options);
+  const { enabledCliches, enabledCustomCliches, enabledStyle } = resolveEnabledPatterns(options);
   const rawProse = maskNonProse(text);
   const rawLines = rawProse.split("\n");
   const plainProse = stripInlineMarkdown(rawProse);
@@ -475,7 +501,16 @@ export function checkText(text, options = {}) {
     }
   }
 
-  for (const pattern of stylePatterns) {
+  for (const pattern of customClichePatterns) {
+    if (!enabledCustomCliches.has(pattern.id)) {
+      continue;
+    }
+    for (const match of pattern.find(plainProse)) {
+      pushHit(pattern, "cliche", plainProse, match);
+    }
+  }
+
+  for (const pattern of allStylePatterns) {
     if (!enabledStyle.has(pattern.id)) {
       continue;
     }
@@ -497,7 +532,7 @@ Reads from stdin when --stdin, -, or no files are given.
 Options:
   --stdin, -             Read input from stdin
   --no-style             Skip em-dash, en-dash, and logical-quote checks
-  --no-cliches           Skip Simon Willison's 39 AI-cliché patterns
+  --no-cliches           Skip AI-cliché patterns (vendored and custom)
   --enable <id[,id...]>  Enable pattern ID(s) (e.g. --enable colon-triple)
   --disable <id[,id...]> Disable pattern ID(s) (e.g. --disable logical-quote)
   --json                 Print findings as JSON
@@ -589,8 +624,13 @@ function main(argv = process.argv.slice(2)) {
       const state = DEFAULT_OFF_PATTERNS.has(p.id) ? "off" : "on ";
       console.log(`cliche  ${state}  ${p.id.padEnd(22)} ${p.name}`);
     }
-    for (const p of stylePatterns) {
-      console.log(`style   on   ${p.id.padEnd(22)} ${p.name}`);
+    for (const p of customClichePatterns) {
+      const state = DEFAULT_OFF_PATTERNS.has(p.id) ? "off" : "on ";
+      console.log(`cliche  ${state}  ${p.id.padEnd(22)} ${p.name}`);
+    }
+    for (const p of allStylePatterns) {
+      const state = DEFAULT_OFF_PATTERNS.has(p.id) ? "off" : "on ";
+      console.log(`style   ${state}  ${p.id.padEnd(22)} ${p.name}`);
     }
     process.exit(0);
   }
