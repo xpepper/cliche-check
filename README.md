@@ -12,13 +12,13 @@ Pass `--no-style` when checking prose for audiences or repos that allow em-dashe
 
 ## Install
 
-Install globally with [`npx skills`](https://github.com/vercel-labs/skills) once pushed to GitHub:
+Install globally with [`npx skills`](https://github.com/vercel-labs/skills):
 
 ```bash
-npx skills add <owner>/cliche-check -g
+npx skills add xpepper/cliche-check -g
 ```
 
-To test locally from a cloned checkout before pushing:
+Or install from a local clone:
 
 ```bash
 npx skills add /path/to/cliche-check -g
