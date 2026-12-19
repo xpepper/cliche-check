@@ -97,8 +97,9 @@ export const stylePatterns = [
     id: "en-dash",
     group: "style",
     name: "En-dash as punctuation",
-    description: "Avoid en-dashes used as punctuation. Numeric ranges like 10–20 are allowed.",
-    find: findRegex(/(?<!\d)\u2013|\u2013(?!\d)/g),
+    description:
+      "Avoid en-dashes used as punctuation (spaces on both sides). Tight uses such as ranges (10–20, Oct–Dec) and compounds (Human–AI) are allowed.",
+    find: findRegex(/(?<=\s)\u2013(?=\s)/g),
   },
   {
     id: "logical-quote",
