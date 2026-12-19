@@ -588,4 +588,4 @@ function matchTipText(name, badgeTitle) {
   return badgeTitle ? name + ' · ' + badgeTitle : name;
 }
 
-export { patterns, patternsById };
+export { patterns, patternsById, collectMatches };

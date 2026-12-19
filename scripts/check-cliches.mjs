@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { patterns as clichePatterns } from "./vendor-patterns.mjs";
+import { patterns as clichePatterns, collectMatches } from "./vendor-patterns.mjs";
 
 const PROSE_CALLOUTS = new Set([
   "note",
@@ -31,6 +31,59 @@ const PROSE_CALLOUTS = new Set([
   "example",
 ]);
 
+// Upstream notes colon-triple is noisy in technical documentation; keep it opt-in via --enable colon-triple.
+export const DEFAULT_OFF_PATTERNS = new Set(["colon-triple"]);
+
+const QUOTE_ABBREVIATIONS = new Set([
+  "etc",
+  "vs",
+  "eg",
+  "ie",
+  "dr",
+  "mr",
+  "mrs",
+  "ms",
+  "jr",
+  "sr",
+  "inc",
+  "ltd",
+  "st",
+  "no",
+  "fig",
+  "vol",
+]);
+
+function findRegex(re) {
+  return (text) => {
+    const hits = [];
+    for (const match of text.matchAll(re)) {
+      hits.push({ start: match.index, end: match.index + match[0].length });
+    }
+    return hits;
+  };
+}
+
+function findLogicalQuotes(text) {
+  const hits = [];
+  const re = /([\p{L}\p{N}]+)([.,])(["\u201d])/gu;
+  for (const match of text.matchAll(re)) {
+    const word = match[1];
+    const punct = match[2];
+    const start = match.index;
+    if (punct === ".") {
+      if (QUOTE_ABBREVIATIONS.has(word.toLowerCase())) {
+        continue;
+      }
+      // Skip dotted initialisms like "e.g.", "i.e.", "U.S."
+      if (word.length === 1 && start >= 2 && text[start - 1] === "." && /\p{L}/u.test(text[start - 2])) {
+        continue;
+      }
+    }
+    hits.push({ start, end: start + match[0].length });
+  }
+  return hits;
+}
+
 export const stylePatterns = [
   {
     id: "em-dash",
@@ -51,40 +104,53 @@ export const stylePatterns = [
     group: "style",
     name: "Punctuation inside closing quote",
     description: "Place commas and full stops outside closing quotes unless part of the quoted sentence.",
-    find: findRegex(/[A-Za-z,][.,]["\u201d]/g),
+    find: findLogicalQuotes,
   },
 ];
 
-function findRegex(re) {
-  return (text) => {
-    const hits = [];
-    for (const match of text.matchAll(re)) {
-      hits.push({ start: match.index, end: match.index + match[0].length });
-    }
-    return hits;
-  };
-}
+const clichePatternById = new Map(clichePatterns.map((p) => [p.id, p]));
+const stylePatternById = new Map(stylePatterns.map((p) => [p.id, p]));
 
-function stripInlineCode(line) {
-  // Replace single- or multi-backtick code spans with spaces to keep offsets aligned.
+function stripInlineCode(text) {
+  // Replace single- or multi-backtick code spans within a paragraph (never across blank lines),
+  // preserving newlines so line numbers stay aligned.
   let out = "";
   let i = 0;
-  while (i < line.length) {
-    if (line[i] === "`") {
+  while (i < text.length) {
+    if (text[i] === "`") {
       let tickLen = 0;
-      while (i + tickLen < line.length && line[i + tickLen] === "`") {
+      while (i + tickLen < text.length && text[i + tickLen] === "`") {
         tickLen += 1;
       }
-      const closer = "`".repeat(tickLen);
-      const end = line.indexOf(closer, i + tickLen);
+      const paraEnd = text.indexOf("\n\n", i + tickLen);
+      const limit = paraEnd === -1 ? text.length : paraEnd;
+      let searchFrom = i + tickLen;
+      let end = -1;
+      while (searchFrom < limit) {
+        const idx = text.indexOf("`", searchFrom);
+        if (idx === -1 || idx >= limit) {
+          break;
+        }
+        let closeLen = 0;
+        while (idx + closeLen < limit && text[idx + closeLen] === "`") {
+          closeLen += 1;
+        }
+        if (closeLen === tickLen) {
+          end = idx + closeLen;
+          break;
+        }
+        searchFrom = idx + closeLen;
+      }
       if (end !== -1) {
-        const spanEnd = end + tickLen;
-        out += " ".repeat(spanEnd - i);
-        i = spanEnd;
+        out += text.slice(i, end).replace(/[^\n]/g, " ");
+        i = end;
         continue;
       }
+      out += text.slice(i, i + tickLen);
+      i += tickLen;
+      continue;
     }
-    out += line[i];
+    out += text[i];
     i += 1;
   }
   return out;
@@ -94,8 +160,50 @@ function stripHtmlComments(text) {
   return text.replace(/<!--[\s\S]*?-->/g, (match) => match.replace(/[^\n]/g, " "));
 }
 
+function isYamlFrontmatter(lines, end) {
+  const body = lines.slice(1, end);
+  if (body.length === 0) {
+    return true;
+  }
+  let hasKey = false;
+  for (const line of body) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) {
+      continue;
+    }
+    if (/^\s+/.test(line) || /^-\s/.test(trimmed)) {
+      continue;
+    }
+    if (/^[A-Za-z0-9_.-]+\s*:/.test(trimmed)) {
+      hasKey = true;
+      continue;
+    }
+    return false;
+  }
+  return hasKey;
+}
+
+function matchFenceOpen(line) {
+  const match = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+  if (!match) {
+    return null;
+  }
+  const char = match[1][0];
+  // CommonMark: backtick fence info strings cannot contain backticks (prevents matching inline ```code```).
+  if (char === "`" && match[2].includes("`")) {
+    return null;
+  }
+  return { char, len: match[1].length };
+}
+
+function isFenceClose(line, fence) {
+  const re = new RegExp(`^\\s*${fence.char}{${fence.len},}\\s*$`);
+  return re.test(line);
+}
+
 export function maskNonProse(markdown) {
-  const withoutComments = stripHtmlComments(markdown);
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  const withoutComments = stripHtmlComments(normalized);
   const lines = withoutComments.split("\n");
   const out = [];
 
@@ -109,7 +217,7 @@ export function maskNonProse(markdown) {
         break;
       }
     }
-    if (end !== -1) {
+    if (end !== -1 && isYamlFrontmatter(lines, end)) {
       for (let j = 0; j <= end; j += 1) {
         out.push("");
       }
@@ -118,6 +226,7 @@ export function maskNonProse(markdown) {
   }
 
   let activeFence = null; // { char, len }
+  let calloutFence = null; // { char, len }
   let inProseCallout = false;
   let inQuoteBlock = false;
 
@@ -126,16 +235,16 @@ export function maskNonProse(markdown) {
 
     if (activeFence) {
       out.push("");
-      const fenceClose = new RegExp(`^\\s*${activeFence.char}{${activeFence.len},}\\s*$`);
-      if (fenceClose.test(line)) {
+      if (isFenceClose(line, activeFence)) {
         activeFence = null;
       }
       continue;
     }
 
-    const fenceOpen = line.match(/^\s*(`{3,}|~{3,})/);
+    const fenceOpen = matchFenceOpen(line);
     if (fenceOpen) {
-      activeFence = { char: fenceOpen[1][0], len: fenceOpen[1].length };
+      activeFence = fenceOpen;
+      calloutFence = null;
       inProseCallout = false;
       inQuoteBlock = false;
       out.push("");
@@ -145,13 +254,21 @@ export function maskNonProse(markdown) {
     const blockquoteMatch = line.match(/^\s*>(.*)$/);
     if (blockquoteMatch) {
       const inner = blockquoteMatch[1];
+      if (inProseCallout && !inQuoteBlock && calloutFence) {
+        out.push("");
+        if (isFenceClose(inner.replace(/^ /, ""), calloutFence)) {
+          calloutFence = null;
+        }
+        continue;
+      }
       const calloutHeader = inner.match(/^\s*\[!([A-Za-z-]+)\][+-]?\s*(.*)$/);
       if (calloutHeader) {
         const type = calloutHeader[1].toLowerCase();
+        calloutFence = null;
         if (PROSE_CALLOUTS.has(type)) {
           inProseCallout = true;
           inQuoteBlock = false;
-          out.push(stripInlineCode(calloutHeader[2]));
+          out.push(calloutHeader[2]);
         } else {
           inProseCallout = false;
           inQuoteBlock = true;
@@ -160,9 +277,17 @@ export function maskNonProse(markdown) {
         continue;
       }
       if (inProseCallout && !inQuoteBlock) {
-        out.push(stripInlineCode(inner.replace(/^ /, "")));
+        const unwrapped = inner.replace(/^ /, "");
+        const innerFence = matchFenceOpen(unwrapped);
+        if (innerFence) {
+          calloutFence = innerFence;
+          out.push("");
+        } else {
+          out.push(unwrapped);
+        }
       } else {
         inQuoteBlock = true;
+        calloutFence = null;
         out.push("");
       }
       continue;
@@ -170,24 +295,36 @@ export function maskNonProse(markdown) {
 
     inProseCallout = false;
     inQuoteBlock = false;
-    out.push(stripInlineCode(line));
+    calloutFence = null;
+    out.push(line);
   }
 
-  return out.join("\n");
+  return stripInlineCode(out.join("\n"));
 }
 
 export function stripInlineMarkdown(prose) {
   return prose
     .split("\n")
-    .map((line) =>
-      line
+    .map((line) => {
+      if (line.trim() === "") {
+        // Keep 4 spaces on blank lines so cross-sentence patterns (echo-triad,
+        // sentence-anaphora) do not bridge headings or separate paragraphs.
+        return "    ";
+      }
+      return line
+        .replace(/^\s*#{1,6}\s+/, "")
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
         .replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2")
-        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-        .replace(/\*\*([^*]+)\*\*/g, "$1")
-        .replace(/__([^_]+)__/g, "$1")
-        .replace(/\*\*/g, "")
-    )
+        .replace(/!\[([^\]]*)\]\((?:[^()\n]+|\([^()\n]*\))*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\((?:[^()\n]+|\([^()\n]*\))*\)/g, "$1")
+        .replace(/https?:\/\/[^\s)>]+/g, " ")
+        .replace(/~~([^~\n]+)~~/g, "$1")
+        .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+        .replace(/(?<!\w)__([^_\n]+)__(?!\w)/g, "$1")
+        .replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, "$1")
+        .replace(/(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)/g, "$1")
+        .replace(/\*\*/g, "");
+    })
     .join("\n");
 }
 
@@ -205,51 +342,150 @@ function normalizeSnippet(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-export function checkText(text, { cliches = true, style = true } = {}) {
-  const rawProse = maskNonProse(text);
-  const plainProse = stripInlineMarkdown(rawProse);
-  const seen = new Set();
-  const hits = [];
+function extractLineContext(text, start, end, radius = 28) {
+  let lineStart = text.lastIndexOf("\n", start - 1);
+  lineStart = lineStart === -1 ? 0 : lineStart + 1;
+  let lineEnd = text.indexOf("\n", end);
+  if (lineEnd === -1) {
+    lineEnd = text.length;
+  }
 
-  const record = (pattern, group, sourceText, match) => {
+  let ctxStart = Math.max(lineStart, start - radius);
+  if (ctxStart > lineStart) {
+    while (ctxStart > lineStart && !/\s/.test(text[ctxStart - 1])) {
+      ctxStart -= 1;
+    }
+  }
+  let ctxEnd = Math.min(lineEnd, end + radius);
+  if (ctxEnd < lineEnd) {
+    while (ctxEnd < lineEnd && !/\s/.test(text[ctxEnd])) {
+      ctxEnd += 1;
+    }
+  }
+
+  const prefix = ctxStart > lineStart ? "..." : "";
+  const suffix = ctxEnd < lineEnd ? "..." : "";
+  return `${prefix}${normalizeSnippet(text.slice(ctxStart, ctxEnd))}${suffix}`;
+}
+
+function resolveEnabledPatterns({ cliches = true, style = true, enable = [], disable = [] } = {}) {
+  const enabledCliches = new Set(
+    cliches ? clichePatterns.map((p) => p.id).filter((id) => !DEFAULT_OFF_PATTERNS.has(id)) : []
+  );
+  const enabledStyle = new Set(style ? stylePatterns.map((p) => p.id) : []);
+
+  for (const id of enable) {
+    if (clichePatternById.has(id)) {
+      enabledCliches.add(id);
+    } else if (stylePatternById.has(id)) {
+      enabledStyle.add(id);
+    } else {
+      throw new Error(`Unknown pattern ID: ${id}. Run --list-patterns to see valid IDs.`);
+    }
+  }
+
+  for (const id of disable) {
+    if (clichePatternById.has(id)) {
+      enabledCliches.delete(id);
+    } else if (stylePatternById.has(id)) {
+      enabledStyle.delete(id);
+    } else {
+      throw new Error(`Unknown pattern ID: ${id}. Run --list-patterns to see valid IDs.`);
+    }
+  }
+
+  return { enabledCliches, enabledStyle };
+}
+
+function isTableRowLine(line) {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function isCrossRowTableMatch(rawLines, plainProse, match) {
+  if (match.patternId !== "echo-triad" && match.patternId !== "sentence-anaphora") {
+    return false;
+  }
+  const startLine = lineNumberAt(plainProse, match.start);
+  const endLine = lineNumberAt(plainProse, Math.max(match.start, match.end - 1));
+  if (endLine <= startLine) {
+    return false;
+  }
+  for (let line = startLine; line <= endLine; line += 1) {
+    if (!isTableRowLine(rawLines[line - 1] ?? "")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function checkText(text, options = {}) {
+  const { enabledCliches, enabledStyle } = resolveEnabledPatterns(options);
+  const rawProse = maskNonProse(text);
+  const rawLines = rawProse.split("\n");
+  const plainProse = stripInlineMarkdown(rawProse);
+  const records = [];
+
+  const pushHit = (pattern, group, sourceText, match) => {
     const line = lineNumberAt(sourceText, match.start);
     const snippet = normalizeSnippet(sourceText.slice(match.start, match.end));
-    const key = `${pattern.id}:${line}:${snippet.toLowerCase()}`;
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
-    hits.push({
-      id: pattern.id,
-      name: pattern.name,
-      group,
-      line,
-      snippet,
-      ...(match.badge ? { badge: match.badge } : {}),
+    const context = group === "style" ? extractLineContext(sourceText, match.start, match.end) : undefined;
+    records.push({
+      offset: match.start,
+      hit: {
+        id: pattern.id,
+        name: pattern.name,
+        group,
+        line,
+        snippet,
+        ...(context && context !== snippet ? { context } : {}),
+        ...(match.badge ? { badge: match.badge } : {}),
+      },
     });
   };
 
-  if (cliches) {
-    for (const pattern of clichePatterns) {
-      for (const match of pattern.find(rawProse)) {
-        record(pattern, "cliche", rawProse, match);
+  if (enabledCliches.size > 0) {
+    const { matches } = collectMatches(plainProse, enabledCliches);
+    const plainLeftovers = new Set();
+    for (const match of matches) {
+      if (isCrossRowTableMatch(rawLines, plainProse, match)) {
+        continue;
       }
-      for (const match of pattern.find(plainProse)) {
-        record(pattern, "cliche", plainProse, match);
+      const pattern = clichePatternById.get(match.patternId);
+      pushHit(pattern, "cliche", plainProse, match);
+      if (match.patternId === "ai-leftovers") {
+        const line = lineNumberAt(plainProse, match.start);
+        const snippet = normalizeSnippet(plainProse.slice(match.start, match.end)).toLowerCase();
+        plainLeftovers.add(`${line}:${snippet}`);
+      }
+    }
+
+    // Check rawProse only for ai-leftovers so utm_source= in Markdown link URLs is caught
+    // without false-positiving other prose patterns on URL slugs or wikilink targets.
+    if (enabledCliches.has("ai-leftovers")) {
+      const leftoversPattern = clichePatternById.get("ai-leftovers");
+      for (const match of leftoversPattern.find(rawProse)) {
+        const line = lineNumberAt(rawProse, match.start);
+        const snippet = normalizeSnippet(rawProse.slice(match.start, match.end)).toLowerCase();
+        if (plainLeftovers.has(`${line}:${snippet}`)) {
+          continue;
+        }
+        plainLeftovers.add(`${line}:${snippet}`);
+        pushHit(leftoversPattern, "cliche", rawProse, match);
       }
     }
   }
 
-  if (style) {
-    for (const pattern of stylePatterns) {
-      for (const match of pattern.find(plainProse)) {
-        record(pattern, "style", plainProse, match);
-      }
+  for (const pattern of stylePatterns) {
+    if (!enabledStyle.has(pattern.id)) {
+      continue;
+    }
+    for (const match of pattern.find(plainProse)) {
+      pushHit(pattern, "style", plainProse, match);
     }
   }
 
-  hits.sort((a, b) => a.line - b.line || a.id.localeCompare(b.id));
-  return hits;
+  records.sort((a, b) => a.hit.line - b.hit.line || a.offset - b.offset || a.hit.id.localeCompare(b.hit.id));
+  return records.map((r) => r.hit);
 }
 
 function printHelp() {
@@ -259,12 +495,14 @@ Check Markdown or plain-text prose for AI-writing clichés and punctuation issue
 Reads from stdin when --stdin, -, or no files are given.
 
 Options:
-  --stdin          Read input from stdin
-  --no-style       Skip em-dash, en-dash, and logical-quote checks
-  --no-cliches     Skip Simon Willison's 39 AI-cliché patterns
-  --json           Print findings as JSON
-  --list-patterns  Print all pattern IDs and exit 0
-  -h, --help       Show this help text
+  --stdin, -             Read input from stdin
+  --no-style             Skip em-dash, en-dash, and logical-quote checks
+  --no-cliches           Skip Simon Willison's 39 AI-cliché patterns
+  --enable <id[,id...]>  Enable pattern ID(s) (e.g. --enable colon-triple)
+  --disable <id[,id...]> Disable pattern ID(s) (e.g. --disable logical-quote)
+  --json                 Print findings as JSON
+  --list-patterns        Print all pattern IDs with default state and exit 0
+  -h, --help             Show this help text
 
 Exit codes:
   0  No hits found
@@ -272,24 +510,47 @@ Exit codes:
   2  Usage or file error`);
 }
 
+function parsePatternList(flag, value) {
+  if (!value || value.startsWith("-")) {
+    throw new Error(`Missing pattern ID(s) for ${flag}`);
+  }
+  const ids = value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length === 0) {
+    throw new Error(`Missing pattern ID(s) for ${flag}`);
+  }
+  return ids;
+}
+
 function parseArgs(argv) {
   const options = {
     stdin: false,
     style: true,
     cliches: true,
+    enable: [],
+    disable: [],
     json: false,
     listPatterns: false,
     help: false,
     files: [],
   };
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === "--stdin" || arg === "-") {
       options.stdin = true;
     } else if (arg === "--no-style") {
       options.style = false;
     } else if (arg === "--no-cliches") {
       options.cliches = false;
+    } else if (arg === "--enable" || arg.startsWith("--enable=")) {
+      const value = arg === "--enable" ? argv[++i] : arg.slice("--enable=".length);
+      options.enable.push(...parsePatternList("--enable", value));
+    } else if (arg === "--disable" || arg.startsWith("--disable=")) {
+      const value = arg === "--disable" ? argv[++i] : arg.slice("--disable=".length);
+      options.disable.push(...parsePatternList("--disable", value));
     } else if (arg === "--json") {
       options.json = true;
     } else if (arg === "--list-patterns") {
@@ -310,6 +571,9 @@ function main(argv = process.argv.slice(2)) {
   let options;
   try {
     options = parseArgs(argv);
+    if (!options.help && !options.listPatterns) {
+      resolveEnabledPatterns(options);
+    }
   } catch (err) {
     console.error(err.message);
     process.exit(2);
@@ -322,10 +586,11 @@ function main(argv = process.argv.slice(2)) {
 
   if (options.listPatterns) {
     for (const p of clichePatterns) {
-      console.log(`cliche  ${p.id.padEnd(22)} ${p.name}`);
+      const state = DEFAULT_OFF_PATTERNS.has(p.id) ? "off" : "on ";
+      console.log(`cliche  ${state}  ${p.id.padEnd(22)} ${p.name}`);
     }
     for (const p of stylePatterns) {
-      console.log(`style   ${p.id.padEnd(22)} ${p.name}`);
+      console.log(`style   on   ${p.id.padEnd(22)} ${p.name}`);
     }
     process.exit(0);
   }
@@ -350,7 +615,12 @@ function main(argv = process.argv.slice(2)) {
 
   const results = inputs.map((input) => ({
     file: input.label,
-    hits: checkText(input.content, { cliches: options.cliches, style: options.style }),
+    hits: checkText(input.content, {
+      cliches: options.cliches,
+      style: options.style,
+      enable: options.enable,
+      disable: options.disable,
+    }),
   }));
 
   const allHits = results.flatMap((r) => r.hits);
@@ -361,7 +631,8 @@ function main(argv = process.argv.slice(2)) {
     for (const result of results) {
       for (const hit of result.hits) {
         const badge = hit.badge ? ` (${hit.badge})` : "";
-        console.log(`${result.file}:${hit.line} [${hit.id}]${badge} ${JSON.stringify(hit.snippet)}`);
+        const ctx = hit.context ? ` (in ${JSON.stringify(hit.context)})` : "";
+        console.log(`${result.file}:${hit.line} [${hit.id}]${badge} ${JSON.stringify(hit.snippet)}${ctx}`);
       }
     }
     if (allHits.length === 0) {
@@ -380,6 +651,17 @@ function main(argv = process.argv.slice(2)) {
   process.exit(allHits.length === 0 ? 0 : 1);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isMainModule() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isMainModule()) {
   main();
 }
