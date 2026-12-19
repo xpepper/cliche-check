@@ -2,7 +2,7 @@
 
 An agent skill and zero-dependency Node CLI that checks Markdown or plain-text prose for AI-writing clichés and punctuation issues.
 
-It bundles Simon Willison's [LLM cliché highlighter](https://tools.simonwillison.net/llm-cliche-highlighter) (39 patterns, with `colon-triple` off by default for technical writing) and adds three opinionated punctuation checks that are enabled by default:
+It bundles Simon Willison's [LLM cliché highlighter](https://tools.simonwillison.net/llm-cliche-highlighter) (39 patterns, with `colon-triple` off by default for technical writing), repo-local custom patterns in `scripts/custom-patterns.mjs`, and three opinionated punctuation checks that are enabled by default:
 
 - `em-dash`: flags em-dashes (`—`) in prose
 - `en-dash`: flags en-dashes (`–`) used as punctuation while allowing numeric ranges like `2024–2026`
@@ -60,7 +60,7 @@ draft.md:1 [em-dash] "—" (in "It is not just a fix — it is a refactor.")
 | --- | --- |
 | `--stdin`, `-` | Read input from stdin (also used when no file paths are given) |
 | `--no-style` | Skip `em-dash`, `en-dash`, and `logical-quote` |
-| `--no-cliches` | Skip the 39 upstream cliché patterns |
+| `--no-cliches` | Skip AI-cliché patterns (vendored and custom) |
 | `--enable <id[,id...]>` | Enable pattern ID(s), such as `--enable colon-triple` |
 | `--disable <id[,id...]>` | Disable pattern ID(s), such as `--disable logical-quote` |
 | `--json` | Emit findings as JSON |
@@ -112,6 +112,24 @@ Standard GitHub and Obsidian prose callouts in the 25-type allowlist (`> [!NOTE]
 
 Numeric ranges with en-dashes (such as `2024–2026`) and dotted abbreviations inside quotes (such as `"e.g."`, `"etc."`, and `"U.S."`) are allowed.
 
+## Adding custom patterns
+
+Add repo-local rules to `scripts/custom-patterns.mjs` instead of editing `scripts/vendor-patterns.mjs`, so refreshing upstream patterns stays a clean overwrite.
+
+Each entry follows `{ id, group, name, description, find }` where `group` is `"cliche"` or `"style"` and `find(text)` returns `[{ start, end }]`:
+
+```js
+{
+  id: "predate",
+  group: "cliche",
+  name: "“Predates” deflection",
+  description: "Avoid using “predate(s/d)” to hand-wave existing issues.",
+  find: findRegex(/\bpredat(?:e|es|ed|ing)\b/gi),
+}
+```
+
+Custom patterns automatically work with Markdown masking, `--enable`, `--disable`, `--no-cliches` / `--no-style`, `--json`, and `--list-patterns`. Duplicate pattern IDs throw at load time so upstream updates cannot silently shadow custom rules.
+
 ## Tests
 
 ```bash
@@ -144,5 +162,5 @@ curl -fsSL "https://raw.githubusercontent.com/simonw/tools/${SHA}/llm-cliche-hig
 
 ## License and attribution
 
-- Repository code (`SKILL.md`, `scripts/check-cliches.mjs`, tests, and docs): MIT License (see [LICENSE](LICENSE)).
+- Repository code (`SKILL.md`, `scripts/check-cliches.mjs`, `scripts/custom-patterns.mjs`, tests, and docs): MIT License (see [LICENSE](LICENSE)).
 - The 39 cliché patterns in `scripts/vendor-patterns.mjs`: from [simonw/tools](https://github.com/simonw/tools), licensed under the Apache License 2.0 (see [scripts/VENDORED-LICENSE-APACHE-2.0](scripts/VENDORED-LICENSE-APACHE-2.0)).
