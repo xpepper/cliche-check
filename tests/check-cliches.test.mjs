@@ -262,6 +262,42 @@ describe("checkText", () => {
     assert.ok(hits[1].context.includes("second \u2014 third"));
   });
 
+  it("allows tight en-dashes in numeric and non-numeric ranges and open compounds", () => {
+    const md = [
+      "The range 2024\u20132026 stays allowed.",
+      "Shipped Oct\u2013Dec 2025 and Feb\u2013Aug 2026, covering P0\u2013P3, v1\u2013v3, v0.2.0\u2013v0.2.8, and PRs #1\u2013#12.",
+      "Claude Code\u2013style skills support Human\u2013AI collaboration and a Planner\u2013Executor split.",
+    ].join("\n");
+
+    assert.deepEqual(checkText(md), []);
+  });
+
+  it("still flags spaced en-dashes in prose, headings, table cells, and across line breaks", () => {
+    const md = [
+      "Take a thing \u2013 and another.",
+      "It changes the vibes \u2013 how it feels to collaborate.",
+      "# Paseo \u2013 Run Claude Code from your phone",
+      "",
+      "| Tool | Notes |",
+      "| --- | --- |",
+      "| Paseo | Mobile client \u2013 works offline |",
+      "",
+      "Two options \u2013",
+      "one and two.",
+    ].join("\n");
+
+    assert.deepEqual(
+      checkText(md, { cliches: false, style: true }).map((h) => ({ id: h.id, line: h.line, snippet: h.snippet })),
+      [
+        { id: "en-dash", line: 1, snippet: "\u2013" },
+        { id: "en-dash", line: 2, snippet: "\u2013" },
+        { id: "en-dash", line: 3, snippet: "\u2013" },
+        { id: "en-dash", line: 7, snippet: "\u2013" },
+        { id: "en-dash", line: 9, snippet: "\u2013" },
+      ]
+    );
+  });
+
   it("ignores punctuation inside Markdown link targets", () => {
     const md = 'Read [the note](https://example.com/2024\u2014update) about "plans".';
     assert.deepEqual(checkText(md), []);
