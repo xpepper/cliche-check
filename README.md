@@ -5,7 +5,7 @@ An agent skill and zero-dependency Node CLI that checks Markdown or plain-text p
 It bundles Simon Willison's [LLM cliché highlighter](https://tools.simonwillison.net/llm-cliche-highlighter) (39 patterns, with `colon-triple` off by default for technical writing), repo-local custom patterns in `scripts/custom-patterns.mjs`, and three opinionated punctuation checks that are enabled by default:
 
 - `em-dash`: flags em-dashes (`—`) in prose
-- `en-dash`: flags en-dashes (`–`) used as punctuation while allowing numeric ranges like `2024–2026`
+- `en-dash`: flags en-dashes (`–`) used as punctuation, meaning with spaces on both sides (` – `). Tight en-dashes are allowed, whether in numeric ranges (`2024–2026`), other ranges (`Oct–Dec`, `P0–P3`), or compounds (`Human–AI`)
 - `logical-quote`: flags commas and periods placed inside closing double quotes while skipping common abbreviations (`"e.g."`, `"etc."`, `"U.S."`)
 
 Pass `--no-style` when checking prose for audiences or repos that allow em-dashes or American-style quote punctuation.
@@ -110,7 +110,7 @@ The checker masks non-prose sections while keeping line numbers aligned with the
 
 Standard GitHub and Obsidian prose callouts in the 25-type allowlist (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`, `> [!SUMMARY]`, and similar) are unwrapped and checked.
 
-Numeric ranges with en-dashes (such as `2024–2026`) and dotted abbreviations inside quotes (such as `"e.g."`, `"etc."`, and `"U.S."`) are allowed.
+Tight en-dashes with no surrounding spaces (ranges such as `2024–2026` and `Oct–Dec`, compounds such as `Human–AI`) and dotted abbreviations inside quotes (such as `"e.g."`, `"etc."`, and `"U.S."`) are allowed.
 
 ## Adding custom patterns
 
